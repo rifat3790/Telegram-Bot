@@ -729,5 +729,6 @@ app.job_queue.run_daily(daily_warning_job, time=target_time)
 # Run issue checker every 60 seconds
 app.job_queue.run_repeating(check_new_issues, interval=60, first=10)
 
-print("Bot Running...")
-app.run_polling()
+if __name__ == "__main__":
+    print("Bot Running...")
+    app.run_polling()
