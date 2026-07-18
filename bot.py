@@ -400,6 +400,23 @@ def format_project_results(name, results):
     return msg_chunks
 
 
+def get_assign_name_from_row(row):
+    for key in ['Assign Name', 'Assign Team', '']:
+        if key in row and row[key]:
+            return row[key]
+    for key, value in row.items():
+        if key is not None and value:
+            val_str = str(value)
+            if any(suffix in val_str for suffix in ['/CC', '/cc', '/CM', '/cm', '/CW', '/cw']):
+                return val_str
+    if None in row and row[None]:
+        for val in row[None]:
+            if val:
+                val_str = str(val)
+                if any(suffix in val_str for suffix in ['/CC', '/cc', '/CM', '/cm', '/CW', '/cw']):
+                    return val_str
+    return ''
+
 def get_cc_issues():
     url = 'https://docs.google.com/spreadsheets/d/1ic9UMVX0FFsAyz0TZ-_lGKj_D9NornoGhq38KTRtM54/export?format=csv&gid=1412843338'
     try:
@@ -409,7 +426,8 @@ def get_cc_issues():
         reader = csv.DictReader(io.StringIO(content))
         results = []
         for row in reader:
-            assign_name = row.get('Assign Name', '')
+            assign_name = get_assign_name_from_row(row)
+            row['Assign Name'] = assign_name
             if '/CC' in assign_name:
                 results.append(row)
         return results
