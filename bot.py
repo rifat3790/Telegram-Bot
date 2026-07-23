@@ -559,6 +559,20 @@ async def start(update, context):
 ALERTS_FILE = "alerts.json"
 NOTIFIED_FILE = "notified_issues.json"
 NOTIFIED_GROUP_FILE = "notified_group_issues.json"
+CONGRATS_FILE = "congrats_state.json"
+
+def load_congrats_state():
+    if os.path.exists(CONGRATS_FILE):
+        try:
+            with open(CONGRATS_FILE, 'r') as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    return {}
+
+def save_congrats_state(data):
+    with open(CONGRATS_FILE, 'w') as f:
+        json.dump(data, f)
 
 def load_alerts():
     if os.path.exists(ALERTS_FILE):
@@ -615,6 +629,40 @@ async def alerton(update, context):
 
 async def check_new_issues(context: ContextTypes.DEFAULT_TYPE):
     results = get_cc_issues()
+    if results is None:
+        return
+        
+    now_bd = datetime.now(timezone(timedelta(hours=6)))
+    today_str = now_bd.strftime("%Y-%m-%d")
+    congrats_state = load_congrats_state()
+    
+    if len(results) > 0:
+        if congrats_state.get("sent"):
+            congrats_state["sent"] = False
+            save_congrats_state(congrats_state)
+    elif len(results) == 0 and now_bd.hour >= 17:
+        if congrats_state.get("date") != today_str or not congrats_state.get("sent"):
+            group_chat_ids = load_group_chat_ids()
+            if group_chat_ids:
+                congrats_msg = (
+                    "🎉 <b>CONGRATULATIONS TEAM! ALL ISSUES CLEARED!</b> 🎉\n\n"
+                    "✨ <i>Outstanding work everyone! All pending /CC issues have been successfully resolved for today.</i>\n\n"
+                    "🏆 <b>Daily Milestone Achieved:</b>\n"
+                    "• <b>Status:</b> 100% Cleared (0 Pending Issues)\n"
+                    "• <b>Team Effort:</b> Exceptional\n"
+                    "• <b>Office Wrap-Up:</b> Ready to sign off!\n\n"
+                    "<i>\"Great teamwork turns challenges into achievements. Have a wonderful evening!\"</i>\n\n"
+                    "👏 <b>Kudos to Code Commandos Team!</b> 🚀"
+                )
+                for g_id in group_chat_ids:
+                    try:
+                        await context.bot.send_message(chat_id=g_id, text=congrats_msg, parse_mode='HTML')
+                    except Exception as e:
+                        print(f"Failed to send congrats to {g_id}: {e}")
+                        
+                congrats_state = {"date": today_str, "sent": True}
+                save_congrats_state(congrats_state)
+                
     if not results:
         return
         
@@ -704,7 +752,7 @@ async def check_new_issues(context: ContextTypes.DEFAULT_TYPE):
     if new_notified_g:
         save_notified_group(notified_group)
 
-async def send_daily_cc_summary_job(context: ContextTypes.DEFAULT_TYPE):
+async def send_cc_summary(context, title, banner):
     group_chat_ids = load_group_chat_ids()
     if not group_chat_ids:
         return
@@ -714,7 +762,7 @@ async def send_daily_cc_summary_job(context: ContextTypes.DEFAULT_TYPE):
         return
         
     if not results:
-        msg = "✨ <b>Daily /CC Issues Update</b> ✨\n\n🎉 <i>No pending /CC issues found today! Great job team!</i>"
+        msg = f"{title}\n\n{banner}\n\n🎉 <i>No pending /CC issues found right now! Great job team!</i>"
         for g_id in group_chat_ids:
             try:
                 await context.bot.send_message(chat_id=g_id, text=msg, parse_mode='HTML')
@@ -723,6 +771,8 @@ async def send_daily_cc_summary_job(context: ContextTypes.DEFAULT_TYPE):
         return
 
     from collections import defaultdict
+import utils.transport
+import utils.session
     grouped = defaultdict(list)
     mentions_to_tag = set()
     
@@ -739,11 +789,10 @@ async def send_daily_cc_summary_job(context: ContextTypes.DEFAULT_TYPE):
     employees = sorted(list(grouped.keys()))
     msg_chunks = []
     
-    now_bd = datetime.now(timezone(timedelta(hours=6)))
-    time_str = now_bd.strftime("%I:%M %p")
-    header = f"📋 <b>DAILY /CC ISSUES SUMMARY ({time_str} BD TIME)</b> 📋\n"
+    header = f"{title}\n\n"
+    header += f"{banner}\n\n"
     if mentions_to_tag:
-        header += f"🔔 <b>Attention:</b> {' '.join(sorted(list(mentions_to_tag)))}\n"
+        header += f"🔔 <b>Attention Team:</b> {' '.join(sorted(list(mentions_to_tag)))}\n"
     header += "--------------------------------------------------\n\n"
     
     current_chunk = header
@@ -795,6 +844,21 @@ async def send_daily_cc_summary_job(context: ContextTypes.DEFAULT_TYPE):
                 await context.bot.send_message(chat_id=g_id, text=chunk, parse_mode='HTML', disable_web_page_preview=True)
             except Exception as e:
                 print(f"Failed to send daily summary to {g_id}: {e}")
+
+async def job_cc_summary_8am(context: ContextTypes.DEFAULT_TYPE):
+    title = "🌅 <b>MORNING ISSUES ALERT (08:00 AM BD TIME)</b> 🌅"
+    banner = "📢 <i>Good morning team! Please review and clear all your assigned issues for today.</i>"
+    await send_cc_summary(context, title, banner)
+
+async def job_cc_summary_3pm(context: ContextTypes.DEFAULT_TYPE):
+    title = "☀️ <b>AFTERNOON ISSUES UPDATE (03:00 PM BD TIME)</b> ☀️"
+    banner = "⚠️ <i>Attention team! The following issues are still pending. Please resolve them as soon as possible.</i>"
+    await send_cc_summary(context, title, banner)
+
+async def job_cc_summary_5pm(context: ContextTypes.DEFAULT_TYPE):
+    title = "🌆 <b>END-OF-DAY FINAL ISSUES ALERT (05:00 PM BD TIME)</b> 🌆"
+    banner = "🚨 <i>Final Reminder! The following issues are still pending. Everyone must clear all assigned issues before leaving the office today!</i>"
+    await send_cc_summary(context, title, banner)
 
 async def add_issue(update, context):
     if not context.args:
@@ -898,14 +962,16 @@ app.add_handler(MessageHandler(filters.TEXT | filters.COMMAND, reply))
 
 bd_timezone = timezone(timedelta(hours=6))
 time_8am = time(hour=8, minute=0, tzinfo=bd_timezone)
-time_2pm = time(hour=14, minute=0, tzinfo=bd_timezone)
+time_3pm = time(hour=15, minute=0, tzinfo=bd_timezone)
+time_5pm = time(hour=17, minute=0, tzinfo=bd_timezone)
 
 # Daily 8:00 AM warning job
 app.job_queue.run_daily(daily_warning_job, time=time_8am)
 
-# Daily 8:00 AM & 2:00 PM CC Summary Jobs
-app.job_queue.run_daily(send_daily_cc_summary_job, time=time_8am)
-app.job_queue.run_daily(send_daily_cc_summary_job, time=time_2pm)
+# Daily CC Summary Jobs at 8:00 AM, 3:00 PM, and 5:00 PM BD Time
+app.job_queue.run_daily(job_cc_summary_8am, time=time_8am)
+app.job_queue.run_daily(job_cc_summary_3pm, time=time_3pm)
+app.job_queue.run_daily(job_cc_summary_5pm, time=time_5pm)
 
 # Run instant issue checker every 30 seconds
 app.job_queue.run_repeating(check_new_issues, interval=30, first=5)
