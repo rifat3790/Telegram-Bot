@@ -439,17 +439,19 @@ def format_project_results(name, results):
 def get_assign_name_from_row(row):
     for key in ['Assign Name', 'Assign Team', '']:
         if key in row and row[key]:
-            return row[key]
+            val_str = str(row[key])
+            if any(suffix in val_str.lower() for suffix in ['/cc', '/cm', '/cw']):
+                return val_str
     for key, value in row.items():
         if key is not None and value:
             val_str = str(value)
-            if any(suffix in val_str for suffix in ['/CC', '/cc', '/CM', '/cm', '/CW', '/cw']):
+            if any(suffix in val_str.lower() for suffix in ['/cc', '/cm', '/cw']):
                 return val_str
     if None in row and row[None]:
         for val in row[None]:
             if val:
                 val_str = str(val)
-                if any(suffix in val_str for suffix in ['/CC', '/cc', '/CM', '/cm', '/CW', '/cw']):
+                if any(suffix in val_str.lower() for suffix in ['/cc', '/cm', '/cw']):
                     return val_str
     return ''
 
@@ -464,7 +466,7 @@ def get_cc_issues():
         for row in reader:
             assign_name = get_assign_name_from_row(row)
             row['Assign Name'] = assign_name
-            if '/CC' in assign_name:
+            if '/cc' in assign_name.lower():
                 results.append(row)
         return results
     except Exception as e:
@@ -619,6 +621,9 @@ async def check_new_issues(context: ContextTypes.DEFAULT_TYPE):
     alerts = load_alerts()
     group_chat_ids = load_group_chat_ids()
     
+    if not alerts and not group_chat_ids:
+        return
+        
     notified_personal = load_notified()
     notified_group = load_notified_group()
     
@@ -632,14 +637,14 @@ async def check_new_issues(context: ContextTypes.DEFAULT_TYPE):
         link = r.get('Conversation Page URL', '') or '#'
         assign_raw = r.get('Assign Name', '')
         
-        emp_names_str = assign_raw.replace('/CC', '').replace('/cc', '').strip()
+        emp_names_str = re.sub(r'/(cc|cm|cw)', '', assign_raw, flags=re.IGNORECASE).strip()
         names = [n.strip() for n in emp_names_str.split('/') if n.strip()]
-        
-        issue_str = f"{client_name}|{profile_name}|{assign_raw}".encode('utf-8')
-        issue_hash = hashlib.md5(issue_str).hexdigest()
         
         for emp_name in names:
             emp_lower = emp_name.lower()
+            
+            issue_str = f"{client_name}|{profile_name}|{assign_raw}|{emp_lower}".encode('utf-8')
+            issue_hash = hashlib.md5(issue_str).hexdigest()
             
             # Personal alert via /alerton
             if emp_lower in alerts and issue_hash not in notified_personal:
@@ -654,12 +659,8 @@ async def check_new_issues(context: ContextTypes.DEFAULT_TYPE):
                 
                 msg = f"⚡ <b>NEW ISSUE ASSIGNED TO YOU ({emp_name})!</b> ⚡\n\n"
                 msg += f"👤 <b>Client:</b> {client_display}\n"
-                if profile_name and profile_name != 'N/A':
-                    msg += f"📁 <b>Profile:</b> {profile_name}\n"
                 if note_display:
                     msg += f"{note_display}"
-                if link and link != '#':
-                    msg += f"🔗 <b>Action URL:</b> <a href='{link}'>Open Conversation</a>\n"
                 
                 try:
                     await context.bot.send_message(chat_id=chat_id, text=msg, parse_mode='HTML', disable_web_page_preview=True)
@@ -682,12 +683,8 @@ async def check_new_issues(context: ContextTypes.DEFAULT_TYPE):
                 msg = f"⚡ <b>NEW ISSUE ASSIGNED!</b> ⚡\n\n"
                 msg += f"👤 <b>Assignee:</b> {emp_name} ({mention_tag})\n"
                 msg += f"🏢 <b>Client:</b> {client_display}\n"
-                if profile_name and profile_name != 'N/A':
-                    msg += f"📁 <b>Profile:</b> {profile_name}\n"
                 if note_display:
                     msg += f"{note_display}"
-                if link and link != '#':
-                    msg += f"🔗 <b>Action URL:</b> <a href='{link}'>Open Conversation</a>\n"
                 msg += f"\n<i>Automated Alert | Code Commandos Bot</i>"
                 
                 sent_any = False
@@ -764,8 +761,6 @@ async def send_daily_cc_summary_job(context: ContextTypes.DEFAULT_TYPE):
         for idx, iss in enumerate(issues):
             client_key = "Client's Name"
             client_name = iss.get(client_key, '') or 'N/A'
-            profile = iss.get('Profile Name', '') or 'N/A'
-            link = iss.get('Conversation Page URL', '') or '#'
             
             assign_raw = iss.get('Assign Name', '')
             orig_names = [n.strip() for n in assign_raw.replace('/CC', '').replace('/cc', '').strip().split('/') if n.strip()]
@@ -776,11 +771,9 @@ async def send_daily_cc_summary_job(context: ContextTypes.DEFAULT_TYPE):
             note = iss.get('Special Notes', '') or 'N/A'
             note_lower = note.lower().strip()
             
-            part += f"👤 <b>Client: {client_name}</b> | 📁 {profile}\n"
+            part += f"👤 <b>Client: {client_name}</b>\n"
             if note_lower and note_lower not in ['need to check', 'n/a']:
                 part += f"🚨 <b>Note: {note}</b> 🚨\n"
-            if link and link != '#':
-                part += f"🔗 <a href='{link}'>Open Conversation</a>\n"
             
             if idx < len(issues) - 1:
                 part += "〰️〰️〰️〰️〰️〰️〰️〰️〰️\n"
