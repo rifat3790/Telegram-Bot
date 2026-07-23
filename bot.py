@@ -292,22 +292,43 @@ def get_warning_projects():
         print(f"Error fetching sheet: {e}")
         return []
 
-CHAT_ID_FILE = 'group_chat_id.txt'
+CHAT_IDS_FILE = 'group_chat_ids.json'
 
-def save_chat_id(chat_id):
-    with open(CHAT_ID_FILE, 'w') as f:
-        f.write(str(chat_id))
+def load_group_chat_ids():
+    chat_ids = set()
+    if os.path.exists('group_chat_id.txt'):
+        try:
+            with open('group_chat_id.txt', 'r') as f:
+                val = f.read().strip()
+                if val:
+                    chat_ids.add(int(val))
+        except Exception:
+            pass
+    if os.path.exists(CHAT_IDS_FILE):
+        try:
+            with open(CHAT_IDS_FILE, 'r') as f:
+                for cid in json.load(f):
+                    chat_ids.add(int(cid))
+        except Exception:
+            pass
+    return chat_ids
 
-def get_chat_id():
-    if os.path.exists(CHAT_ID_FILE):
-        with open(CHAT_ID_FILE, 'r') as f:
-            return int(f.read().strip())
-    return None
+def save_group_chat_id(chat_id):
+    chat_ids = load_group_chat_ids()
+    chat_ids.add(int(chat_id))
+    with open(CHAT_IDS_FILE, 'w') as f:
+        json.dump(list(chat_ids), f)
+
+def check_and_save_group_chat(update):
+    if update and update.effective_chat and update.effective_chat.type in ['group', 'supergroup']:
+        save_group_chat_id(update.effective_chat.id)
 
 async def set_group(update, context):
-    chat_id = update.message.chat_id
-    save_chat_id(chat_id)
-    await update.message.reply_text("This group has been registered to receive daily 8:00 AM warnings!")
+    if update.effective_chat and update.effective_chat.type in ['group', 'supergroup']:
+        save_group_chat_id(update.effective_chat.id)
+        await update.message.reply_text("This group has been registered to receive daily warnings and automatic issue alerts!")
+    else:
+        await update.message.reply_text("Please run this command inside a group.")
 
 async def test_warning(update, context):
     chat_id = update.message.chat_id
@@ -319,11 +340,12 @@ async def test_warning(update, context):
     await send_warnings_to_chat(context, chat_id, projects)
 
 async def daily_warning_job(context: ContextTypes.DEFAULT_TYPE):
-    chat_id = get_chat_id()
-    if chat_id:
+    chat_ids = load_group_chat_ids()
+    if chat_ids:
         projects = get_warning_projects()
         if projects:
-            await send_warnings_to_chat(context, chat_id, projects)
+            for cid in chat_ids:
+                await send_warnings_to_chat(context, cid, projects)
 
 async def send_warnings_to_chat(context, chat_id, projects):
     msg_chunks = []
@@ -466,10 +488,7 @@ def format_issue_results(results):
         theme_emoji = THEMES[i % len(THEMES)]
         issues = grouped[emp_name]
         
-        mention = USER_MENTIONS.get(emp_name.lower(), "")
-        emp_display = f"{emp_name} ({mention})" if mention else emp_name
-        
-        part = f"{theme_emoji} <b>Employee: {emp_display}</b> <i>(Total: {len(issues)})</i>\n"
+        part = f"{theme_emoji} <b>Employee: {emp_name}</b> <i>(Total: {len(issues)})</i>\n"
         part += "<blockquote>"
         
         for idx, iss in enumerate(issues):
@@ -507,6 +526,7 @@ def format_issue_results(results):
     return msg_chunks
 
 async def handle_issue(update, context):
+    check_and_save_group_chat(update)
     await update.message.reply_text("Fetching /CC issues...")
     results = get_cc_issues()
     if results is None:
@@ -526,6 +546,7 @@ async def start(update, context):
 
 ALERTS_FILE = "alerts.json"
 NOTIFIED_FILE = "notified_issues.json"
+NOTIFIED_GROUP_FILE = "notified_group_issues.json"
 
 def load_alerts():
     if os.path.exists(ALERTS_FILE):
@@ -553,6 +574,19 @@ def save_notified(data):
     with open(NOTIFIED_FILE, 'w') as f:
         json.dump(list(data), f)
 
+def load_notified_group():
+    if os.path.exists(NOTIFIED_GROUP_FILE):
+        try:
+            with open(NOTIFIED_GROUP_FILE, 'r') as f:
+                return set(json.load(f))
+        except Exception:
+            return set()
+    return set()
+
+def save_notified_group(data):
+    with open(NOTIFIED_GROUP_FILE, 'w') as f:
+        json.dump(list(data), f)
+
 async def alerton(update, context):
     if not context.args:
         await update.message.reply_text("Please provide your name exactly as it appears in the sheet. Example: /alerton Refayet")
@@ -573,93 +607,85 @@ async def check_new_issues(context: ContextTypes.DEFAULT_TYPE):
         return
         
     alerts = load_alerts()
-    group_chat_id = get_chat_id()
+    group_chat_ids = load_group_chat_ids()
     
-    if not alerts and not group_chat_id:
-        return
-        
-    notified = load_notified()
-    new_notified = False
+    notified_personal = load_notified()
+    notified_group = load_notified_group()
+    
+    new_notified_p = False
+    new_notified_g = False
     
     for r in results:
         client_name = r.get("Client's Name", '') or 'N/A'
         profile_name = r.get("Profile Name", '') or 'N/A'
         note = r.get('Special Notes', '') or 'N/A'
         link = r.get('Conversation Page URL', '') or '#'
-        
-        # Create a unique hash for the issue
-        issue_str = f"{client_name}|{profile_name}".encode('utf-8')
-        issue_hash = hashlib.md5(issue_str).hexdigest()
-        
-        if issue_hash in notified:
-            continue
-            
         assign_raw = r.get('Assign Name', '')
+        
         emp_names_str = assign_raw.replace('/CC', '').replace('/cc', '').strip()
         names = [n.strip() for n in emp_names_str.split('/') if n.strip()]
         
-        sent_chats = set()
+        issue_str = f"{client_name}|{profile_name}|{assign_raw}".encode('utf-8')
+        issue_hash = hashlib.md5(issue_str).hexdigest()
         
         for emp_name in names:
             emp_lower = emp_name.lower()
             
-            if emp_lower in alerts:
+            if emp_lower in alerts and issue_hash not in notified_personal:
                 chat_id = alerts[emp_lower]
-                if chat_id not in sent_chats:
-                    other_names = [n for n in names if n.lower() != emp_lower and n.lower() not in ['cc', 'cm']]
-                    client_display = client_name
-                    if other_names:
-                        client_display += f" (+{','.join(other_names)})"
-                        
-                    note_lower = note.lower().strip()
-                    if note_lower and note_lower != 'need to check' and note_lower != 'n/a':
-                        note_display = f"🚨 <b>Note: {note}</b> 🚨\n"
-                    else:
-                        note_display = ""
+                other_names = [n for n in names if n.lower() != emp_lower and n.lower() not in ['cc', 'cm']]
+                client_display = client_name
+                if other_names:
+                    client_display += f" (+{','.join(other_names)})"
                     
-                    msg = f"🚨 <b>New Issue Assigned to You ({emp_name})!</b> 🚨\n\n"
-                    msg += f"👤 <b>Client: {client_display}</b>\n"
-                    if note_display:
-                        msg += f"{note_display}"
-                    msg += f"🔗 <b>Link:</b> <a href='{link}'>Click Here</a>"
-                    
-                    try:
-                        await context.bot.send_message(chat_id=chat_id, text=msg, parse_mode='HTML', disable_web_page_preview=True)
-                        sent_chats.add(chat_id)
-                    except Exception as e:
-                        print(f"Failed to send alert to {emp_name}: {e}")
+                note_lower = note.lower().strip()
+                note_display = f"🚨 <b>Note: {note}</b> 🚨\n" if note_lower and note_lower not in ['need to check', 'n/a'] else ""
+                
+                msg = f"🚨 <b>New Issue Assigned to You ({emp_name})!</b> 🚨\n\n"
+                msg += f"👤 <b>Client: {client_display}</b>\n"
+                if note_display:
+                    msg += f"{note_display}"
+                msg += f"🔗 <b>Link:</b> <a href='{link}'>Click Here</a>"
+                
+                try:
+                    await context.bot.send_message(chat_id=chat_id, text=msg, parse_mode='HTML', disable_web_page_preview=True)
+                    notified_personal.add(issue_hash)
+                    new_notified_p = True
+                except Exception as e:
+                    print(f"Failed to send alert to {emp_name}: {e}")
             
-            if emp_lower in USER_MENTIONS and group_chat_id:
+            if emp_lower in USER_MENTIONS and group_chat_ids and issue_hash not in notified_group:
                 mention_tag = USER_MENTIONS[emp_lower]
-                if group_chat_id not in sent_chats:
-                    other_names = [n for n in names if n.lower() != emp_lower and n.lower() not in ['cc', 'cm']]
-                    client_display = client_name
-                    if other_names:
-                        client_display += f" (+{','.join(other_names)})"
-                        
-                    note_lower = note.lower().strip()
-                    if note_lower and note_lower != 'need to check' and note_lower != 'n/a':
-                        note_display = f"🚨 <b>Note: {note}</b> 🚨\n"
-                    else:
-                        note_display = ""
+                other_names = [n for n in names if n.lower() != emp_lower and n.lower() not in ['cc', 'cm']]
+                client_display = client_name
+                if other_names:
+                    client_display += f" (+{','.join(other_names)})"
                     
-                    msg = f"🚨 <b>New Issue Assigned to {mention_tag}!</b> 🚨\n\n"
-                    msg += f"👤 <b>Client: {client_display}</b>\n"
-                    if note_display:
-                        msg += f"{note_display}"
-                    msg += f"🔗 <b>Link:</b> <a href='{link}'>Click Here</a>"
-                    
+                note_lower = note.lower().strip()
+                note_display = f"🚨 <b>Note: {note}</b> 🚨\n" if note_lower and note_lower not in ['need to check', 'n/a'] else ""
+                
+                msg = f"🚨 <b>New Issue Assigned to {mention_tag}!</b> 🚨\n\n"
+                msg += f"👤 <b>Client: {client_display}</b>\n"
+                if note_display:
+                    msg += f"{note_display}"
+                msg += f"🔗 <b>Link:</b> <a href='{link}'>Click Here</a>"
+                
+                sent_any = False
+                for g_id in group_chat_ids:
                     try:
-                        await context.bot.send_message(chat_id=group_chat_id, text=msg, parse_mode='HTML', disable_web_page_preview=True)
-                        sent_chats.add(group_chat_id)
+                        await context.bot.send_message(chat_id=g_id, text=msg, parse_mode='HTML', disable_web_page_preview=True)
+                        sent_any = True
                     except Exception as e:
-                        print(f"Failed to send group mention alert for {emp_name} ({mention_tag}): {e}")
+                        print(f"Failed to send group mention alert for {emp_name} to {g_id}: {e}")
+                
+                if sent_any:
+                    notified_group.add(issue_hash)
+                    new_notified_g = True
         
-        notified.add(issue_hash)
-        new_notified = True
-        
-    if new_notified:
-        save_notified(notified)
+    if new_notified_p:
+        save_notified(notified_personal)
+    if new_notified_g:
+        save_notified_group(notified_group)
 
 async def add_issue(update, context):
     if not context.args:
@@ -712,6 +738,7 @@ async def remove_issue(update, context):
 
 
 async def reply(update, context):
+    check_and_save_group_chat(update)
     text = update.message.text.lower()
 
     if text.startswith('/'):
