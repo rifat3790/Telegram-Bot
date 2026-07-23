@@ -13,12 +13,22 @@ import re
 import os
 import json
 import hashlib
-from datetime import time, timezone, timedelta
+from datetime import datetime, time, timezone, timedelta
 
 TOKEN = "8792351236:AAE4VTllcYaaSMVNo4qMfCg_pj49919INsY"
 
 USER_MENTIONS = {
-    "refayet": "@Rifat_CC"
+    "refayet": "@Rifat_CC",
+    "ibrahim": "@ibrahim_57",
+    "ashfak": "@ashfak_CC",
+    "nitto": "@nitto084",
+    "sajjad": "@Sajjad_hossain19",
+    "nirob": "@nirob_cc",
+    "muzahid": "@Muzahid_111",
+    "ismail": "@Ismail_CC",
+    "muhaimenul": "@ratul7272",
+    "ratul": "@ratul7272",
+    "ratan": "@ratanchowdhury360"
 }
 
 
@@ -631,6 +641,7 @@ async def check_new_issues(context: ContextTypes.DEFAULT_TYPE):
         for emp_name in names:
             emp_lower = emp_name.lower()
             
+            # Personal alert via /alerton
             if emp_lower in alerts and issue_hash not in notified_personal:
                 chat_id = alerts[emp_lower]
                 other_names = [n for n in names if n.lower() != emp_lower and n.lower() not in ['cc', 'cm']]
@@ -639,13 +650,16 @@ async def check_new_issues(context: ContextTypes.DEFAULT_TYPE):
                     client_display += f" (+{','.join(other_names)})"
                     
                 note_lower = note.lower().strip()
-                note_display = f"🚨 <b>Note: {note}</b> 🚨\n" if note_lower and note_lower not in ['need to check', 'n/a'] else ""
+                note_display = f"🚨 <b>Special Note:</b> {note}\n" if note_lower and note_lower not in ['need to check', 'n/a'] else ""
                 
-                msg = f"🚨 <b>New Issue Assigned to You ({emp_name})!</b> 🚨\n\n"
-                msg += f"👤 <b>Client: {client_display}</b>\n"
+                msg = f"⚡ <b>NEW ISSUE ASSIGNED TO YOU ({emp_name})!</b> ⚡\n\n"
+                msg += f"👤 <b>Client:</b> {client_display}\n"
+                if profile_name and profile_name != 'N/A':
+                    msg += f"📁 <b>Profile:</b> {profile_name}\n"
                 if note_display:
                     msg += f"{note_display}"
-                msg += f"🔗 <b>Link:</b> <a href='{link}'>Click Here</a>"
+                if link and link != '#':
+                    msg += f"🔗 <b>Action URL:</b> <a href='{link}'>Open Conversation</a>\n"
                 
                 try:
                     await context.bot.send_message(chat_id=chat_id, text=msg, parse_mode='HTML', disable_web_page_preview=True)
@@ -654,6 +668,7 @@ async def check_new_issues(context: ContextTypes.DEFAULT_TYPE):
                 except Exception as e:
                     print(f"Failed to send alert to {emp_name}: {e}")
             
+            # Group instant mention alert for mapped members
             if emp_lower in USER_MENTIONS and group_chat_ids and issue_hash not in notified_group:
                 mention_tag = USER_MENTIONS[emp_lower]
                 other_names = [n for n in names if n.lower() != emp_lower and n.lower() not in ['cc', 'cm']]
@@ -662,13 +677,18 @@ async def check_new_issues(context: ContextTypes.DEFAULT_TYPE):
                     client_display += f" (+{','.join(other_names)})"
                     
                 note_lower = note.lower().strip()
-                note_display = f"🚨 <b>Note: {note}</b> 🚨\n" if note_lower and note_lower not in ['need to check', 'n/a'] else ""
+                note_display = f"🚨 <b>Special Note:</b> {note}\n" if note_lower and note_lower not in ['need to check', 'n/a'] else ""
                 
-                msg = f"🚨 <b>New Issue Assigned to {mention_tag}!</b> 🚨\n\n"
-                msg += f"👤 <b>Client: {client_display}</b>\n"
+                msg = f"⚡ <b>NEW ISSUE ASSIGNED!</b> ⚡\n\n"
+                msg += f"👤 <b>Assignee:</b> {emp_name} ({mention_tag})\n"
+                msg += f"🏢 <b>Client:</b> {client_display}\n"
+                if profile_name and profile_name != 'N/A':
+                    msg += f"📁 <b>Profile:</b> {profile_name}\n"
                 if note_display:
                     msg += f"{note_display}"
-                msg += f"🔗 <b>Link:</b> <a href='{link}'>Click Here</a>"
+                if link and link != '#':
+                    msg += f"🔗 <b>Action URL:</b> <a href='{link}'>Open Conversation</a>\n"
+                msg += f"\n<i>Automated Alert | Code Commandos Bot</i>"
                 
                 sent_any = False
                 for g_id in group_chat_ids:
@@ -686,6 +706,102 @@ async def check_new_issues(context: ContextTypes.DEFAULT_TYPE):
         save_notified(notified_personal)
     if new_notified_g:
         save_notified_group(notified_group)
+
+async def send_daily_cc_summary_job(context: ContextTypes.DEFAULT_TYPE):
+    group_chat_ids = load_group_chat_ids()
+    if not group_chat_ids:
+        return
+        
+    results = get_cc_issues()
+    if results is None:
+        return
+        
+    if not results:
+        msg = "✨ <b>Daily /CC Issues Update</b> ✨\n\n🎉 <i>No pending /CC issues found today! Great job team!</i>"
+        for g_id in group_chat_ids:
+            try:
+                await context.bot.send_message(chat_id=g_id, text=msg, parse_mode='HTML')
+            except Exception as e:
+                print(f"Failed to send summary to {g_id}: {e}")
+        return
+
+    from collections import defaultdict
+    grouped = defaultdict(list)
+    mentions_to_tag = set()
+    
+    for r in results:
+        assign_raw = r.get('Assign Name', '')
+        emp_names_str = assign_raw.replace('/CC', '').replace('/cc', '').strip()
+        names = [n.strip() for n in emp_names_str.split('/') if n.strip()]
+        for emp_name in names:
+            grouped[emp_name].append(r)
+            emp_lower = emp_name.lower()
+            if emp_lower in USER_MENTIONS:
+                mentions_to_tag.add(USER_MENTIONS[emp_lower])
+                
+    employees = sorted(list(grouped.keys()))
+    msg_chunks = []
+    
+    now_bd = datetime.now(timezone(timedelta(hours=6)))
+    time_str = now_bd.strftime("%I:%M %p")
+    header = f"📋 <b>DAILY /CC ISSUES SUMMARY ({time_str} BD TIME)</b> 📋\n"
+    if mentions_to_tag:
+        header += f"🔔 <b>Attention:</b> {' '.join(sorted(list(mentions_to_tag)))}\n"
+    header += "--------------------------------------------------\n\n"
+    
+    current_chunk = header
+    THEMES = ["🔴", "🔵", "🟢", "🟠", "🟣", "🟤", "⚫", "⚪"]
+    
+    for i, emp_name in enumerate(employees):
+        theme_emoji = THEMES[i % len(THEMES)]
+        issues = grouped[emp_name]
+        mention = USER_MENTIONS.get(emp_name.lower(), "")
+        emp_tag = f"{emp_name} ({mention})" if mention else emp_name
+        
+        part = f"{theme_emoji} <b>Assignee: {emp_tag}</b> <i>(Total: {len(issues)})</i>\n"
+        part += "<blockquote>"
+        
+        for idx, iss in enumerate(issues):
+            client_key = "Client's Name"
+            client_name = iss.get(client_key, '') or 'N/A'
+            profile = iss.get('Profile Name', '') or 'N/A'
+            link = iss.get('Conversation Page URL', '') or '#'
+            
+            assign_raw = iss.get('Assign Name', '')
+            orig_names = [n.strip() for n in assign_raw.replace('/CC', '').replace('/cc', '').strip().split('/') if n.strip()]
+            other_names = [n for n in orig_names if n.lower() != emp_name.lower() and n.lower() not in ['cc', 'cm']]
+            if other_names:
+                client_name += f" (+{','.join(other_names)})"
+                
+            note = iss.get('Special Notes', '') or 'N/A'
+            note_lower = note.lower().strip()
+            
+            part += f"👤 <b>Client: {client_name}</b> | 📁 {profile}\n"
+            if note_lower and note_lower not in ['need to check', 'n/a']:
+                part += f"🚨 <b>Note: {note}</b> 🚨\n"
+            if link and link != '#':
+                part += f"🔗 <a href='{link}'>Open Conversation</a>\n"
+            
+            if idx < len(issues) - 1:
+                part += "〰️〰️〰️〰️〰️〰️〰️〰️〰️\n"
+                
+        part += "</blockquote>\n\n"
+        
+        if len(current_chunk) + len(part) > 4000:
+            msg_chunks.append(current_chunk)
+            current_chunk = part
+        else:
+            current_chunk += part
+            
+    if current_chunk:
+        msg_chunks.append(current_chunk)
+        
+    for g_id in group_chat_ids:
+        for chunk in msg_chunks:
+            try:
+                await context.bot.send_message(chat_id=g_id, text=chunk, parse_mode='HTML', disable_web_page_preview=True)
+            except Exception as e:
+                print(f"Failed to send daily summary to {g_id}: {e}")
 
 async def add_issue(update, context):
     if not context.args:
@@ -788,12 +904,18 @@ app.add_handler(CommandHandler("removeissue", remove_issue))
 app.add_handler(MessageHandler(filters.TEXT | filters.COMMAND, reply))
 
 bd_timezone = timezone(timedelta(hours=6))
-target_time = time(hour=8, minute=0, tzinfo=bd_timezone)
+time_8am = time(hour=8, minute=0, tzinfo=bd_timezone)
+time_2pm = time(hour=14, minute=0, tzinfo=bd_timezone)
 
-app.job_queue.run_daily(daily_warning_job, time=target_time)
+# Daily 8:00 AM warning job
+app.job_queue.run_daily(daily_warning_job, time=time_8am)
 
-# Run issue checker every 60 seconds
-app.job_queue.run_repeating(check_new_issues, interval=60, first=10)
+# Daily 8:00 AM & 2:00 PM CC Summary Jobs
+app.job_queue.run_daily(send_daily_cc_summary_job, time=time_8am)
+app.job_queue.run_daily(send_daily_cc_summary_job, time=time_2pm)
+
+# Run instant issue checker every 30 seconds
+app.job_queue.run_repeating(check_new_issues, interval=30, first=5)
 
 if __name__ == "__main__":
     print("Bot Running...")
