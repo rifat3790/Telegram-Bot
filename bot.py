@@ -17,6 +17,10 @@ from datetime import time, timezone, timedelta
 
 TOKEN = "8792351236:AAE4VTllcYaaSMVNo4qMfCg_pj49919INsY"
 
+USER_MENTIONS = {
+    "refayet": "@Rifat_CC"
+}
+
 
 PAYMENT_MSGS = [
     """To set up the pa-yment method, please follow the steps below:
@@ -462,7 +466,10 @@ def format_issue_results(results):
         theme_emoji = THEMES[i % len(THEMES)]
         issues = grouped[emp_name]
         
-        part = f"{theme_emoji} <b>Employee: {emp_name}</b> <i>(Total: {len(issues)})</i>\n"
+        mention = USER_MENTIONS.get(emp_name.lower(), "")
+        emp_display = f"{emp_name} ({mention})" if mention else emp_name
+        
+        part = f"{theme_emoji} <b>Employee: {emp_display}</b> <i>(Total: {len(issues)})</i>\n"
         part += "<blockquote>"
         
         for idx, iss in enumerate(issues):
@@ -566,7 +573,9 @@ async def check_new_issues(context: ContextTypes.DEFAULT_TYPE):
         return
         
     alerts = load_alerts()
-    if not alerts:
+    group_chat_id = get_chat_id()
+    
+    if not alerts and not group_chat_id:
         return
         
     notified = load_notified()
@@ -589,32 +598,62 @@ async def check_new_issues(context: ContextTypes.DEFAULT_TYPE):
         emp_names_str = assign_raw.replace('/CC', '').replace('/cc', '').strip()
         names = [n.strip() for n in emp_names_str.split('/') if n.strip()]
         
+        sent_chats = set()
+        
         for emp_name in names:
             emp_lower = emp_name.lower()
+            
             if emp_lower in alerts:
                 chat_id = alerts[emp_lower]
-                
-                other_names = [n for n in names if n.lower() != emp_lower and n.lower() not in ['cc', 'cm']]
-                client_display = client_name
-                if other_names:
-                    client_display += f" (+{','.join(other_names)})"
+                if chat_id not in sent_chats:
+                    other_names = [n for n in names if n.lower() != emp_lower and n.lower() not in ['cc', 'cm']]
+                    client_display = client_name
+                    if other_names:
+                        client_display += f" (+{','.join(other_names)})"
+                        
+                    note_lower = note.lower().strip()
+                    if note_lower and note_lower != 'need to check' and note_lower != 'n/a':
+                        note_display = f"🚨 <b>Note: {note}</b> 🚨\n"
+                    else:
+                        note_display = ""
                     
-                note_lower = note.lower().strip()
-                if note_lower and note_lower != 'need to check' and note_lower != 'n/a':
-                    note_display = f"🚨 <b>Note: {note}</b> 🚨\n"
-                else:
-                    note_display = ""
-                
-                msg = f"🚨 <b>New Issue Assigned to You!</b> 🚨\n\n"
-                msg += f"👤 <b>Client: {client_display}</b>\n"
-                if note_display:
-                    msg += f"{note_display}"
-                msg += f"🔗 <b>Link:</b> <a href='{link}'>Click Here</a>"
-                
-                try:
-                    await context.bot.send_message(chat_id=chat_id, text=msg, parse_mode='HTML', disable_web_page_preview=True)
-                except Exception as e:
-                    print(f"Failed to send alert to {emp_name}: {e}")
+                    msg = f"🚨 <b>New Issue Assigned to You ({emp_name})!</b> 🚨\n\n"
+                    msg += f"👤 <b>Client: {client_display}</b>\n"
+                    if note_display:
+                        msg += f"{note_display}"
+                    msg += f"🔗 <b>Link:</b> <a href='{link}'>Click Here</a>"
+                    
+                    try:
+                        await context.bot.send_message(chat_id=chat_id, text=msg, parse_mode='HTML', disable_web_page_preview=True)
+                        sent_chats.add(chat_id)
+                    except Exception as e:
+                        print(f"Failed to send alert to {emp_name}: {e}")
+            
+            if emp_lower in USER_MENTIONS and group_chat_id:
+                mention_tag = USER_MENTIONS[emp_lower]
+                if group_chat_id not in sent_chats:
+                    other_names = [n for n in names if n.lower() != emp_lower and n.lower() not in ['cc', 'cm']]
+                    client_display = client_name
+                    if other_names:
+                        client_display += f" (+{','.join(other_names)})"
+                        
+                    note_lower = note.lower().strip()
+                    if note_lower and note_lower != 'need to check' and note_lower != 'n/a':
+                        note_display = f"🚨 <b>Note: {note}</b> 🚨\n"
+                    else:
+                        note_display = ""
+                    
+                    msg = f"🚨 <b>New Issue Assigned to {mention_tag}!</b> 🚨\n\n"
+                    msg += f"👤 <b>Client: {client_display}</b>\n"
+                    if note_display:
+                        msg += f"{note_display}"
+                    msg += f"🔗 <b>Link:</b> <a href='{link}'>Click Here</a>"
+                    
+                    try:
+                        await context.bot.send_message(chat_id=group_chat_id, text=msg, parse_mode='HTML', disable_web_page_preview=True)
+                        sent_chats.add(group_chat_id)
+                    except Exception as e:
+                        print(f"Failed to send group mention alert for {emp_name} ({mention_tag}): {e}")
         
         notified.add(issue_hash)
         new_notified = True
